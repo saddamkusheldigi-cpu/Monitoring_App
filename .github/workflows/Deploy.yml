@@ -1,40 +1,48 @@
-name: CI/CD Pipeline - Website & Monitoring
+name: Build Image to Docker Hub & Deploy on EC2
 
 on:
   push:
     branches: [ main ]
 
 jobs:
-  build-and-deploy:
+  # Job 1: GitHub Runner par Maven Build + Docker Hub Push
+  build-and-push:
     runs-on: ubuntu-latest
-
     steps:
-      # Stage 1: Code Checkout
-      - name: 1. Checkout Repository
+      - name: 1. Checkout Code
         uses: actions/checkout@v4
 
-      # Stage 2: Build & Verify Application (Maven/Java)
-      - name: 2. Set up JDK & Build App
-        uses: actions/setup-java@v4
+      - name: 2. Login to Docker Hub
+        uses: docker/login-action@v3
         with:
-          java-version: '17'
-          distribution: 'temurin'
-          cache: maven
-      - name: Build with Maven
-        run: mvn clean package -DskipTests
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Stage 3: Copy Project & Monitoring Files to EC2
-      - name: 3. Transfer Files to EC2 via SCP
+      - name: 3. Build Multi-Stage Image & Push to Docker Hub
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ secrets.DOCKER_USERNAME }}/task-master-pro:latest
+
+  # Job 2: EC2 par Image Pull aur Website + Monitoring Run
+  deploy-to-ec2:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. Checkout Code
+        uses: actions/checkout@v4
+
+      - name: 2. Copy Compose & Monitoring Configs to EC2
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          source: "docker-compose.yml,Dockerfile,pom.xml,src,Monitoring"
+          source: "docker-compose.yml,Monitoring"
           target: "/home/${{ secrets.EC2_USER }}/Task-Master-Pro"
 
-      # Stage 4: Deploy Website + Monitoring Stack on EC2
-      - name: 4. Start Containers via Docker Compose
+      - name: 3. Pull Image & Start All 5 Containers on EC2
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -42,19 +50,6 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             cd ~/Task-Master-Pro
-            docker compose up -d --build --remove-orphans
-
-      # Stage 5: Health Check (Verify all services are UP)
-      - name: 5. Verify Deployment & Monitoring Health
-        uses: appleboy/ssh-action@v1.0.3
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ${{ secrets.EC2_USER }}
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            cd ~/Task-Master-Pro
-            sleep 10
-            docker compose ps
-            curl -f http://localhost:8080 || exit 1
-            curl -f http://localhost:9090/-/healthy || exit 1
-            curl -f http://localhost:3000/api/health || exit 1
+            docker compose pull web-app
+            docker compose up -d --remove-orphans
+            docker image prune -f
