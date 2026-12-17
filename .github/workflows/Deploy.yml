@@ -93,7 +93,7 @@ jobs:
           script: |
             cd ~/Task-Master-Pro
             docker compose up -d prometheus grafana node-exporter blackbox-exporter --remove-orphans
-            sleep 10
-            curl -f http://localhost:8080 || exit 1
-            curl -f http://localhost:9090/-/healthy || exit 1
-            curl -f http://localhost:3000/api/health || exit 1
+            docker compose ps
+            curl --retry 12 --retry-delay 5 --retry-all-errors -f http://localhost:8080 || exit 1
+            curl --retry 12 --retry-delay 5 --retry-all-errors -f http://localhost:9090/-/healthy || exit 1
+            curl --retry 12 --retry-delay 5 --retry-all-errors -f http://localhost:3000/api/health || exit 1
