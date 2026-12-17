@@ -1,0 +1,60 @@
+name: CI/CD Pipeline - Website & Monitoring
+
+on:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Stage 1: Code Checkout
+      - name: 1. Checkout Repository
+        uses: actions/checkout@v4
+
+      # Stage 2: Build & Verify Application (Maven/Java)
+      - name: 2. Set up JDK & Build App
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+      - name: Build with Maven
+        run: mvn clean package -DskipTests
+
+      # Stage 3: Copy Project & Monitoring Files to EC2
+      - name: 3. Transfer Files to EC2 via SCP
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          source: "docker-compose.yml,Dockerfile,pom.xml,src,Monitoring"
+          target: "/home/${{ secrets.EC2_USER }}/Task-Master-Pro"
+
+      # Stage 4: Deploy Website + Monitoring Stack on EC2
+      - name: 4. Start Containers via Docker Compose
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd ~/Task-Master-Pro
+            docker compose up -d --build --remove-orphans
+
+      # Stage 5: Health Check (Verify all services are UP)
+      - name: 5. Verify Deployment & Monitoring Health
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            cd ~/Task-Master-Pro
+            sleep 10
+            docker compose ps
+            curl -f http://localhost:8080 || exit 1
+            curl -f http://localhost:9090/-/healthy || exit 1
+            curl -f http://localhost:3000/api/health || exit 1
