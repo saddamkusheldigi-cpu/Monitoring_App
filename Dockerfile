@@ -3,14 +3,10 @@ FROM maven:3.9.6-eclipse-temurin-17-alpine AS builder
 
 WORKDIR /build
 
-# Pehle pom.xml copy karke dependencies cache karein (fast builds ke liye)
+# pom.xml aur source code copy karke JAR package banayein
 COPY pom.xml .
-RUN mvn dependency:go-offline -B
-
-# Ab source code copy karke JAR package banayein
 COPY src ./src
 RUN mvn clean package -DskipTests
-
 
 # Stage 2: Minimal Runtime Image (Only JRE, no Maven/JDK/Source code)
 FROM eclipse-temurin:17-jre-alpine
