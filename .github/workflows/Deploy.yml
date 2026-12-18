@@ -164,11 +164,12 @@ jobs:
       - name: Deploy & Verify K8s Manifest
         run: |
           kubectl apply -f deployment-service.yml
+          kubectl rollout status deployment/postgres-deployment --timeout=120s
           kubectl rollout status deployment --timeout=120s
           kubectl get pods,svc
           kubectl port-forward svc/taskmaster-ssvc 8080:80 &
-          sleep 5
-          curl --retry 5 --retry-delay 3 --retry-all-errors -f http://localhost:8080
+          sleep 10
+          curl --retry 8 --retry-delay 5 --retry-all-errors -f http://localhost:8080
 
 
   # Stage 7: Automate Monitoring Stack on EC2
