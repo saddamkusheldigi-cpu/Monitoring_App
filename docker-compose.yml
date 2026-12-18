@@ -1,15 +1,54 @@
 services:
-  # 1. Website (Docker Hub se sirf ready-made JAR image pull hogi)
+  # 1. PostgreSQL Database
+  db:
+    image: postgres:16-alpine
+    container_name: postgres-db
+    environment:
+      POSTGRES_DB: ${DB_NAME}
+      POSTGRES_USER: ${DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - app-monitoring
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # 2. Website (Database ready hone ke baad start hogi)
   web-app:
     image: saddam5hussian/task-master-pro:latest
     container_name: task-master-pro
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
     ports:
       - "8080:8080"
     networks:
       - app-monitoring
     restart: unless-stopped
 
-  # 2. Node Exporter (EC2 Server ki CPU, RAM, Disk metrics ke liye)
+  # 3. Postgres Exporter (Database metrics ke liye)
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:latest
+    container_name: postgres-exporter
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATA_SOURCE_NAME: "postgresql://${DB_USER}:${DB_PASSWORD}@db:5432/${DB_NAME}?sslmode=disable"
+    networks:
+      - app-monitoring
+    restart: unless-stopped
+
+  # 4. Node Exporter
   node-exporter:
     image: prom/node-exporter:latest
     container_name: node-exporter
@@ -17,7 +56,7 @@ services:
       - app-monitoring
     restart: unless-stopped
 
-  # 3. Blackbox Exporter (Website uptime aur HTTP 200 status check ke liye)
+  # 5. Blackbox Exporter
   blackbox-exporter:
     image: prom/blackbox-exporter:latest
     container_name: blackbox-exporter
@@ -27,7 +66,7 @@ services:
       - app-monitoring
     restart: unless-stopped
 
-  # 4. Prometheus (Metrics collect karne ke liye)
+  # 6. Prometheus
   prometheus:
     image: prom/prometheus:latest
     container_name: prometheus
@@ -40,7 +79,7 @@ services:
       - app-monitoring
     restart: unless-stopped
 
-  # 5. Grafana (Dashboards aur graphs dikhane ke liye)
+  # 7. Grafana
   grafana:
     image: grafana/grafana:latest
     container_name: grafana
@@ -57,6 +96,7 @@ services:
     restart: unless-stopped
 
 volumes:
+  db_data:
   prometheus_data:
   grafana_data:
 
