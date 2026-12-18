@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   # 1. Website (Docker Hub se sirf ready-made JAR image pull hogi)
   web-app:

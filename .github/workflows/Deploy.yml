@@ -1,40 +1,136 @@
-name: CI/CD Pipeline - Website & Monitoring
+name: 7-Stage DevSecOps CI/CD Pipeline
 
 on:
   push:
     branches: [ main ]
 
-jobs:
-  build-and-deploy:
-    runs-on: ubuntu-latest
+permissions:
+  contents: write
 
+jobs:
+  # Stage 1: Maven Build
+  build:
+    name: 1. Build Application
+    runs-on: ubuntu-latest
     steps:
-      # Stage 1: Code Checkout
-      - name: 1. Checkout Repository
+      - name: Checkout Code
         uses: actions/checkout@v4
 
-      # Stage 2: Build & Verify Application (Maven/Java)
-      - name: 2. Set up JDK & Build App
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: maven
-      - name: Build with Maven
+
+      - name: Build JAR with Maven
         run: mvn clean package -DskipTests
 
-      # Stage 3: Copy Project & Monitoring Files to EC2
-      - name: 3. Transfer Files to EC2 via SCP
+      - name: Upload Build Target
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-target
+          path: target/
+
+  # Stage 2: Maven Unit Tests
+  test:
+    name: 2. Maven Unit Tests
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Run Unit Tests
+        run: mvn test
+
+  # Stage 3: SonarCloud Code Quality Analysis
+  sonarqube:
+    name: 3. SonarQube Analysis
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Build Target
+        uses: actions/download-artifact@v4
+        with:
+          name: build-target
+          path: target/
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarqube-scan-action@v4
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+  # Stage 4: Docker Push & GitHub Release
+  release:
+    name: 4. Docker Push & GitHub Release
+    needs: sonarqube
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Download Built JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: build-target
+          path: target/
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build & Push Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ secrets.DOCKER_USERNAME }}/task-master-pro:latest
+            ${{ secrets.DOCKER_USERNAME }}/task-master-pro:v1.0.${{ github.run_number }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Release v1.0.${{ github.run_number }}
+          body: "Automated build, SonarQube verified, and Docker image pushed."
+          files: target/*.jar
+
+  # Stage 5: Deploy App & PostgreSQL to EC2
+  deploy-ec2:
+    name: 5. Deploy to EC2
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Copy Compose & Monitoring Files to EC2
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          source: "docker-compose.yml,Dockerfile,pom.xml,src,Monitoring"
+          source: "docker-compose.yml,Monitoring"
           target: "/home/${{ secrets.EC2_USER }}/Task-Master-Pro"
 
-      # Stage 4: Deploy Website + Monitoring Stack on EC2
-      - name: 4. Start Containers via Docker Compose
+      - name: Start PostgreSQL & Web App on EC2
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -42,10 +138,46 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             cd ~/Task-Master-Pro
-            docker compose up -d --build --remove-orphans
+            cat <<EOF > .env
+            DB_NAME=${{ secrets.DB_NAME }}
+            DB_USER=${{ secrets.DB_USER }}
+            DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+            EOF
+            docker compose pull web-app
+            docker compose up -d db web-app
+            docker image prune -f
 
-      # Stage 5: Health Check (Verify all services are UP)
-      - name: 5. Verify Deployment & Monitoring Health
+  # Stage 6: Deploy & Test on Kubernetes (GitHub Runner)
+  deploy-kind:
+    name: 6. Deploy on Kind (K8s)
+    needs: deploy-ec2
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Create Kind Cluster
+        uses: helm/kind-action@v1.10.0
+        with:
+          cluster_name: task-master-cluster
+
+      - name: Deploy & Verify K8s Manifest
+        run: |
+          kubectl apply -f deployment-service.yml
+          kubectl rollout status deployment --timeout=120s
+          kubectl get pods,svc
+          kubectl port-forward svc/taskmaster-ssvc 8080:80 &
+          sleep 5
+          curl --retry 5 --retry-delay 3 --retry-all-errors -f http://localhost:8080
+
+
+  # Stage 7: Automate Monitoring Stack on EC2
+  monitoring:
+    name: 7. Automate Monitoring
+    needs: deploy-kind
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start Monitoring Exporters & Health Check
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.EC2_HOST }}
@@ -53,8 +185,8 @@ jobs:
           key: ${{ secrets.EC2_SSH_KEY }}
           script: |
             cd ~/Task-Master-Pro
-            sleep 10
-            docker compose ps
-            curl -f http://localhost:8080 || exit 1
-            curl -f http://localhost:9090/-/healthy || exit 1
-            curl -f http://localhost:3000/api/health || exit 1
+            docker compose up -d prometheus grafana node-exporter blackbox-exporter postgres-exporter --remove-orphans
+            docker compose restart grafana prometheus
+            curl --retry 12 --retry-delay 5 --retry-all-errors -f http://localhost:8080 || exit 1
+            curl --retry 12 --retry-delay 5 --retry-all-errors -f http://localhost:9090/-/healthy || exit 1
+            curl --retry 12 --retry-delay 5 --retry-all-errors -f http://localhost:3000/api/health || exit 1
